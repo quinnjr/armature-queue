@@ -61,7 +61,7 @@ fn test_job_ready() {
 
     // Job scheduled for future
     let future_job = Job::new("default", "test", json!({}))
-        .schedule_at(chrono::Utc::now() + chrono::Duration::minutes(10));
+        .schedule_at(time::OffsetDateTime::now_utc() + time::Duration::minutes(10));
     assert!(!future_job.is_ready());
 }
 
