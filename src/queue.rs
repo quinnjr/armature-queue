@@ -3,10 +3,10 @@
 use crate::error::{QueueError, QueueResult};
 use crate::job::{Job, JobData, JobId, JobPriority, JobState, JobStatus};
 use armature_log::{debug, info, warn};
-use chrono::{DateTime, Utc};
 use redis::{AsyncCommands, Client, aio::ConnectionManager};
 use std::sync::LazyLock;
 use std::time::Duration;
+use time::OffsetDateTime;
 
 /// Number of keys hinted per `SCAN` iteration when clearing the queue.
 const SCAN_COUNT: usize = 500;
@@ -232,9 +232,11 @@ impl QueueConfig {
 }
 
 /// How long from now until `scheduled_at`, clamped at zero for past times.
-fn wait_until(scheduled_at: Option<DateTime<Utc>>) -> Duration {
+fn wait_until(scheduled_at: Option<OffsetDateTime>) -> Duration {
     scheduled_at
-        .map(|at| Duration::from_secs((at - Utc::now()).num_seconds().max(0) as u64))
+        .map(|at| {
+            Duration::from_secs((at - OffsetDateTime::now_utc()).whole_seconds().max(0) as u64)
+        })
         .unwrap_or(Duration::ZERO)
 }
 
@@ -291,7 +293,7 @@ impl Queue {
     /// [`enqueue_job`]: Self::enqueue_job
     pub async fn enqueue_in(
         &self,
-        delay: chrono::Duration,
+        delay: Duration,
         job_type: impl Into<String>,
         data: JobData,
     ) -> QueueResult<JobId> {
@@ -307,7 +309,7 @@ impl Queue {
     /// [`enqueue_job`]: Self::enqueue_job
     pub async fn enqueue_at(
         &self,
-        when: DateTime<Utc>,
+        when: OffsetDateTime,
         job_type: impl Into<String>,
         data: JobData,
     ) -> QueueResult<JobId> {
@@ -353,7 +355,7 @@ impl Queue {
         } else {
             // Scheduled job
             let delayed_key = self.config.key("delayed");
-            let score = job.scheduled_at.unwrap().timestamp();
+            let score = job.scheduled_at.unwrap().unix_timestamp();
             let _: () = conn.zadd(&delayed_key, job_id.to_string(), score).await?;
         }
 
@@ -380,7 +382,7 @@ impl Queue {
             .key(self.priority_queue_key(JobPriority::Normal))
             .key(self.priority_queue_key(JobPriority::Low))
             .arg(&self.config.key_prefix)
-            .arg(Utc::now().timestamp())
+            .arg(OffsetDateTime::now_utc().unix_timestamp())
             .invoke_async(&mut conn)
             .await?;
 
@@ -454,7 +456,7 @@ impl Queue {
 
             if job.status.state == JobState::Failed && job.can_retry() {
                 // Retry with backoff
-                let retry_at = Utc::now() + job.backoff_delay();
+                let retry_at = OffsetDateTime::now_utc() + job.backoff_delay();
                 job.scheduled_at = Some(retry_at);
                 let job_json = serde_json::to_string(&job)
                     .map_err(|e| QueueError::Serialization(e.to_string()))?;
@@ -470,7 +472,7 @@ impl Queue {
                         self.config.body_ttl_secs(wait_until(Some(retry_at))),
                     )
                     .ignore()
-                    .zadd(&delayed_key, job_id.to_string(), retry_at.timestamp())
+                    .zadd(&delayed_key, job_id.to_string(), retry_at.unix_timestamp())
                     .ignore()
                     .zrem(&processing_key, job_id.to_string())
                     .ignore()
@@ -482,7 +484,11 @@ impl Queue {
                 let _: () = redis::pipe()
                     .set_ex(&job_key, job_json, self.config.retention_time.as_secs())
                     .ignore()
-                    .zadd(&dead_key, job_id.to_string(), Utc::now().timestamp())
+                    .zadd(
+                        &dead_key,
+                        job_id.to_string(),
+                        OffsetDateTime::now_utc().unix_timestamp(),
+                    )
                     .ignore()
                     .zrem(&processing_key, job_id.to_string())
                     .ignore()
@@ -618,7 +624,7 @@ impl Queue {
     async fn move_delayed_jobs(&self) -> QueueResult<()> {
         let mut conn = self.connection.clone();
         let delayed_key = self.config.key("delayed");
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
 
         // Cheap O(log N) guard on the hot dequeue path: peek the earliest
         // delayed job's score and skip the promotion round-trip entirely unless
@@ -673,7 +679,8 @@ impl Queue {
     pub async fn reclaim_stale(&self, visibility_timeout: Duration) -> QueueResult<usize> {
         let mut conn = self.connection.clone();
         let processing_key = self.config.key("processing");
-        let cutoff = Utc::now().timestamp() - visibility_timeout.as_secs() as i64;
+        let cutoff =
+            OffsetDateTime::now_utc().unix_timestamp() - visibility_timeout.as_secs() as i64;
 
         let script = redis::Script::new(&RECLAIM_STALE_SCRIPT);
         let (reclaimed, dropped): (i64, i64) = script
@@ -854,7 +861,7 @@ mod tests {
         queue.clear().await.unwrap();
 
         // Enqueue a job scheduled in the past -> lands in the delayed set.
-        let past = Utc::now() - chrono::Duration::seconds(30);
+        let past = OffsetDateTime::now_utc() - time::Duration::seconds(30);
         let job = Job::new("test_move_delayed", "task", serde_json::json!({}))
             .with_priority(JobPriority::High)
             .schedule_at(past);
@@ -897,10 +904,13 @@ mod tests {
     fn test_wait_until_clamps_past_times() {
         // Past-scheduled jobs are already due; they must not get a negative
         // (i.e. wrapping) wait.
-        let past = Utc::now() - chrono::Duration::days(3);
+        let past = OffsetDateTime::now_utc() - time::Duration::days(3);
         assert_eq!(wait_until(Some(past)), Duration::ZERO);
         assert_eq!(wait_until(None), Duration::ZERO);
-        assert!(wait_until(Some(Utc::now() + chrono::Duration::hours(2))) > Duration::from_secs(0));
+        assert!(
+            wait_until(Some(OffsetDateTime::now_utc() + time::Duration::hours(2)))
+                > Duration::from_secs(0)
+        );
     }
 
     // Backend-dependent: requires a live Redis at redis://localhost:6379.
@@ -915,7 +925,7 @@ mod tests {
         queue.clear().await.unwrap();
 
         // Scheduled well beyond the 24h default retention time.
-        let far_future = Utc::now() + chrono::Duration::days(40);
+        let far_future = OffsetDateTime::now_utc() + time::Duration::days(40);
         let job =
             Job::new("test_long_horizon", "task", serde_json::json!({})).schedule_at(far_future);
         let job_id = queue.enqueue_job(job).await.unwrap();

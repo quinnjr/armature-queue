@@ -68,14 +68,14 @@
 //! ```
 //! use armature_queue::Job;
 //! use serde_json::json;
-//! use chrono::Duration;
+//! use std::time::Duration;
 //!
 //! // Schedule job to run in 1 hour
 //! let scheduled = Job::new(
 //!     "emails",
 //!     "reminder",
 //!     json!({"message": "Don't forget!"})
-//! ).schedule_after(Duration::hours(1));
+//! ).schedule_after(Duration::from_secs(3600));
 //!
 //! assert!(scheduled.scheduled_at.is_some());
 //! ```
@@ -133,6 +133,7 @@
 pub mod error;
 pub mod job;
 pub mod queue;
+mod rfc3339;
 pub mod worker;
 
 pub use error::{QueueError, QueueResult};

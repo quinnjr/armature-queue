@@ -109,7 +109,7 @@ async fn retry_with_backoff_reschedules_to_delayed() {
         "retry must be re-scheduled with backoff"
     );
     assert!(
-        job.scheduled_at.unwrap() > chrono::Utc::now(),
+        job.scheduled_at.unwrap() > time::OffsetDateTime::now_utc(),
         "backoff delay must push the retry into the future"
     );
     assert_eq!(
@@ -162,7 +162,7 @@ async fn delayed_job_is_promoted_when_due() {
 
     // Must be scheduled in the FUTURE at enqueue time, otherwise `is_ready()`
     // routes it straight to the pending queue and the delayed set is bypassed.
-    let soon = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let soon = time::OffsetDateTime::now_utc() + time::Duration::seconds(1);
     let job = Job::new("delayed", "task", json!({}))
         .with_priority(JobPriority::High)
         .schedule_at(soon);
@@ -328,7 +328,7 @@ async fn max_size_counts_delayed_jobs() {
 
     // One delayed job fills the single slot.
     queue
-        .enqueue_in(chrono::Duration::hours(1), "task", json!({}))
+        .enqueue_in(Duration::from_secs(3600), "task", json!({}))
         .await
         .unwrap();
 
@@ -457,7 +457,7 @@ async fn enqueue_in_and_enqueue_at() {
 
     // Future delay -> not ready.
     let future_id = queue
-        .enqueue_in(chrono::Duration::hours(1), "later", json!({}))
+        .enqueue_in(Duration::from_secs(3600), "later", json!({}))
         .await
         .unwrap();
     assert_eq!(queue.backlog_size().await.unwrap(), 1);
@@ -467,7 +467,7 @@ async fn enqueue_in_and_enqueue_at() {
     );
 
     // Past instant -> promoted and dequeued.
-    let past = chrono::Utc::now() - chrono::Duration::seconds(5);
+    let past = time::OffsetDateTime::now_utc() - time::Duration::seconds(5);
     let now_id = queue.enqueue_at(past, "now", json!({})).await.unwrap();
     let dequeued = queue.dequeue().await.unwrap().expect("due job promoted");
     assert_eq!(dequeued.id, now_id);

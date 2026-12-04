@@ -11,6 +11,27 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ### Changed
 
+- **Breaking:** replaced `chrono` with `time` 0.3 (`chrono` is unmaintained,
+  RUSTSEC-2026-0543). Changed public API:
+  - `Job::created_at`: `DateTime<Utc>` → `time::OffsetDateTime` (always UTC).
+  - `Job::scheduled_at`, `Job::started_at`, `Job::completed_at`:
+    `Option<DateTime<Utc>>` → `Option<time::OffsetDateTime>` (always UTC).
+  - `JobStatus::updated_at`: `DateTime<Utc>` → `time::OffsetDateTime` (always UTC).
+  - `Job::schedule_at(DateTime<Utc>)` → `Job::schedule_at(OffsetDateTime)`; an
+    instant with a non-UTC offset is normalised to UTC.
+  - `Job::schedule_after(chrono::Duration)` → `Job::schedule_after(std::time::Duration)`.
+  - `Job::backoff_delay() -> chrono::Duration` → `Job::backoff_delay() -> std::time::Duration`.
+  - `Queue::enqueue_in(chrono::Duration, ..)` → `Queue::enqueue_in(std::time::Duration, ..)`.
+  - `Queue::enqueue_at(DateTime<Utc>, ..)` → `Queue::enqueue_at(OffsetDateTime, ..)`.
+
+  The serde wire format of stored jobs is unchanged: timestamps are still
+  written as RFC 3339 in UTC with a `Z` suffix and chrono's 0/3/6/9 fractional
+  digits, absent optional timestamps still read as `None`, and job bodies
+  already in Redis from earlier versions deserialise as before. To migrate, add
+  a `time` dependency and swap `Utc::now()` for `OffsetDateTime::now_utc()` and
+  `chrono::Duration::hours(1)` for `std::time::Duration::from_secs(3600)` in
+  calls to the functions above. (`chrono` is still pulled in transitively by
+  `armature-log` 0.3 until it is released without it.)
 - Raised the MSRV to Rust 1.100 (`rust-version = "1.100"`); the CI MSRV job now checks on 1.100.0.
 
 ### Removed
