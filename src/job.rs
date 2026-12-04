@@ -1,8 +1,9 @@
 //! Job definition and state management.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::Duration;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 /// Job unique identifier.
@@ -55,8 +56,9 @@ pub struct JobStatus {
     /// Error message (if failed)
     pub error: Option<String>,
 
-    /// Last updated timestamp
-    pub updated_at: DateTime<Utc>,
+    /// Last updated timestamp (UTC)
+    #[serde(with = "crate::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl JobStatus {
@@ -67,7 +69,7 @@ impl JobStatus {
             progress: 0,
             message: None,
             error: None,
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -78,7 +80,7 @@ impl JobStatus {
             progress: 0,
             message: None,
             error: None,
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -89,7 +91,7 @@ impl JobStatus {
             progress: 100,
             message: None,
             error: None,
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -100,7 +102,7 @@ impl JobStatus {
             progress: 0,
             message: None,
             error: Some(error),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
@@ -111,21 +113,21 @@ impl JobStatus {
             progress: 0,
             message: None,
             error: Some(error),
-            updated_at: Utc::now(),
+            updated_at: OffsetDateTime::now_utc(),
         }
     }
 
     /// Update progress.
     pub fn with_progress(mut self, progress: u8) -> Self {
         self.progress = progress.min(100);
-        self.updated_at = Utc::now();
+        self.updated_at = OffsetDateTime::now_utc();
         self
     }
 
     /// Update message.
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
-        self.updated_at = Utc::now();
+        self.updated_at = OffsetDateTime::now_utc();
         self
     }
 }
@@ -157,17 +159,21 @@ pub struct Job {
     /// Queue name
     pub queue: String,
 
-    /// When the job was created
-    pub created_at: DateTime<Utc>,
+    /// When the job was created (UTC)
+    #[serde(with = "crate::rfc3339")]
+    pub created_at: OffsetDateTime,
 
-    /// When the job should be processed (for delayed jobs)
-    pub scheduled_at: Option<DateTime<Utc>>,
+    /// When the job should be processed (for delayed jobs) (UTC)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub scheduled_at: Option<OffsetDateTime>,
 
-    /// When the job was started
-    pub started_at: Option<DateTime<Utc>>,
+    /// When the job was started (UTC)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
 
-    /// When the job completed/failed
-    pub completed_at: Option<DateTime<Utc>>,
+    /// When the job completed/failed (UTC)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub completed_at: Option<OffsetDateTime>,
 
     /// Job metadata
     pub metadata: HashMap<String, String>,
@@ -185,7 +191,7 @@ impl Job {
             attempts: 0,
             max_attempts: 3,
             queue: queue.into(),
-            created_at: Utc::now(),
+            created_at: OffsetDateTime::now_utc(),
             scheduled_at: None,
             started_at: None,
             completed_at: None,
@@ -206,14 +212,24 @@ impl Job {
     }
 
     /// Schedule the job for later.
-    pub fn schedule_at(mut self, time: DateTime<Utc>) -> Self {
-        self.scheduled_at = Some(time);
+    ///
+    /// `when` may carry any offset; it is stored normalised to UTC. (An
+    /// instant that cannot be represented in UTC, which only happens at the
+    /// very edge of `time`'s supported range, is stored unchanged and still
+    /// compares correctly.)
+    pub fn schedule_at(mut self, when: OffsetDateTime) -> Self {
+        self.scheduled_at = Some(when.checked_to_offset(UtcOffset::UTC).unwrap_or(when));
         self
     }
 
     /// Schedule the job after a delay.
-    pub fn schedule_after(mut self, duration: chrono::Duration) -> Self {
-        self.scheduled_at = Some(Utc::now() + duration);
+    ///
+    /// # Panics
+    ///
+    /// Panics if now + `duration` is past the latest instant `time` can
+    /// represent (year 9999), as the chrono-based version did.
+    pub fn schedule_after(mut self, duration: Duration) -> Self {
+        self.scheduled_at = Some(OffsetDateTime::now_utc() + duration);
         self
     }
 
@@ -226,7 +242,7 @@ impl Job {
     /// Check if the job is ready to be processed.
     pub fn is_ready(&self) -> bool {
         if let Some(scheduled_at) = self.scheduled_at {
-            Utc::now() >= scheduled_at
+            OffsetDateTime::now_utc() >= scheduled_at
         } else {
             true
         }
@@ -240,14 +256,14 @@ impl Job {
     /// Mark job as processing.
     pub fn start_processing(&mut self) {
         self.status = JobStatus::processing();
-        self.started_at = Some(Utc::now());
+        self.started_at = Some(OffsetDateTime::now_utc());
         self.attempts += 1;
     }
 
     /// Mark job as completed.
     pub fn complete(&mut self) {
         self.status = JobStatus::completed();
-        self.completed_at = Some(Utc::now());
+        self.completed_at = Some(OffsetDateTime::now_utc());
     }
 
     /// Mark job as failed.
@@ -256,7 +272,7 @@ impl Job {
             self.status = JobStatus::failed(error);
         } else {
             self.status = JobStatus::dead(error);
-            self.completed_at = Some(Utc::now());
+            self.completed_at = Some(OffsetDateTime::now_utc());
         }
     }
 
@@ -264,11 +280,11 @@ impl Job {
     pub fn update_progress(&mut self, progress: u8, message: Option<String>) {
         self.status.progress = progress.min(100);
         self.status.message = message;
-        self.status.updated_at = Utc::now();
+        self.status.updated_at = OffsetDateTime::now_utc();
     }
 
     /// Calculate backoff delay for retry.
-    pub fn backoff_delay(&self) -> chrono::Duration {
+    pub fn backoff_delay(&self) -> Duration {
         // Exponential backoff: 2^(attempts-1) seconds, capped at 1 hour.
         //
         // The exponent is clamped to 20 (2^20 == 1_048_576, comfortably above
@@ -278,8 +294,8 @@ impl Job {
         // which would otherwise defeat the cap by making the "backoff" a
         // negative/zero delay and triggering an immediate retry storm.
         let exponent = self.attempts.saturating_sub(1).min(20);
-        let seconds = 2_i64.saturating_pow(exponent);
-        chrono::Duration::seconds(seconds.min(3600)) // Max 1 hour
+        let seconds = 2_u64.saturating_pow(exponent);
+        Duration::from_secs(seconds.min(3600)) // Max 1 hour
     }
 }
 
@@ -318,7 +334,7 @@ mod tests {
         let mut job = Job::new("default", "task", serde_json::json!({}));
         assert!(job.is_ready());
 
-        job = job.schedule_at(Utc::now() + chrono::Duration::hours(1));
+        job = job.schedule_at(OffsetDateTime::now_utc() + time::Duration::hours(1));
         assert!(!job.is_ready());
     }
 
@@ -349,16 +365,16 @@ mod tests {
         let mut job = Job::new("default", "task", serde_json::json!({}));
 
         job.attempts = 1;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(1));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(1));
 
         job.attempts = 2;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(2));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(2));
 
         job.attempts = 3;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(4));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(4));
 
         job.attempts = 10;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(512));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(512));
     }
 
     #[test]
@@ -370,10 +386,10 @@ mod tests {
         let mut job = Job::new("default", "task", serde_json::json!({}));
 
         job.attempts = 100;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(3600));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(3600));
 
         job.attempts = u32::MAX;
-        assert_eq!(job.backoff_delay(), chrono::Duration::seconds(3600));
+        assert_eq!(job.backoff_delay(), Duration::from_secs(3600));
     }
 
     #[test]
@@ -406,7 +422,7 @@ mod tests {
 
     #[test]
     fn test_job_schedule_at() {
-        let future = Utc::now() + chrono::Duration::hours(2);
+        let future = OffsetDateTime::now_utc() + time::Duration::hours(2);
         let job = Job::new("default", "task", serde_json::json!({})).schedule_at(future);
 
         assert!(!job.is_ready());
@@ -415,7 +431,7 @@ mod tests {
 
     #[test]
     fn test_job_scheduled_at_in_future() {
-        let future = Utc::now() + chrono::Duration::minutes(30);
+        let future = OffsetDateTime::now_utc() + time::Duration::minutes(30);
         let job = Job::new("default", "task", serde_json::json!({})).schedule_at(future);
 
         assert!(!job.is_ready());
@@ -480,9 +496,9 @@ mod tests {
 
     #[test]
     fn test_job_timestamps() {
-        let before = Utc::now();
+        let before = OffsetDateTime::now_utc();
         let job = Job::new("default", "task", serde_json::json!({}));
-        let after = Utc::now();
+        let after = OffsetDateTime::now_utc();
 
         assert!(job.created_at >= before);
         assert!(job.created_at <= after);
@@ -500,7 +516,7 @@ mod tests {
 
     #[test]
     fn test_job_ready_with_past_schedule() {
-        let past = Utc::now() - chrono::Duration::hours(1);
+        let past = OffsetDateTime::now_utc() - time::Duration::hours(1);
         let job = Job::new("default", "task", serde_json::json!({})).schedule_at(past);
 
         assert!(job.is_ready());
@@ -529,10 +545,10 @@ mod tests {
     fn test_backoff_delay_exponential_growth() {
         let mut job = Job::new("default", "task", serde_json::json!({}));
 
-        let delays: Vec<i64> = (1..=5)
+        let delays: Vec<u64> = (1..=5)
             .map(|attempt| {
                 job.attempts = attempt;
-                job.backoff_delay().num_seconds()
+                job.backoff_delay().as_secs()
             })
             .collect();
 
@@ -563,5 +579,65 @@ mod tests {
             .with_metadata("key", "value2");
 
         assert_eq!(job.metadata.get("key"), Some(&"value2".to_string()));
+    }
+
+    /// A job body exactly as armature-queue 0.8 (chrono) wrote it to Redis.
+    const CHRONO_JOB_JSON: &str = r#"{"id":"6f1c1f1e-8a51-4d55-9a8e-0b1f6d2b7c11","job_type":"send_email","data":{"to":"a@example.com"},"priority":"High","status":{"state":"Failed","progress":40,"message":null,"error":"boom","updated_at":"2026-01-02T03:04:06.250Z"},"attempts":1,"max_attempts":3,"queue":"default","created_at":"2026-01-02T03:04:05.123456789Z","scheduled_at":"2026-01-02T03:05:00Z","started_at":"2026-01-02T03:04:05.500Z","completed_at":null,"metadata":{"k":"v"}}"#;
+
+    #[test]
+    fn test_chrono_written_job_still_deserializes() {
+        use time::macros::datetime;
+
+        let job: Job = serde_json::from_str(CHRONO_JOB_JSON).unwrap();
+        assert_eq!(job.created_at, datetime!(2026-01-02 03:04:05.123456789 UTC));
+        assert_eq!(job.scheduled_at, Some(datetime!(2026-01-02 03:05:00 UTC)));
+        assert_eq!(job.started_at, Some(datetime!(2026-01-02 03:04:05.5 UTC)));
+        assert_eq!(job.completed_at, None);
+        assert_eq!(job.status.updated_at, datetime!(2026-01-02 03:04:06.25 UTC));
+        assert_eq!(job.created_at.offset(), UtcOffset::UTC);
+    }
+
+    #[test]
+    fn test_job_wire_format_is_unchanged() {
+        // Round-tripping an old body must reproduce it byte for byte (field
+        // order and timestamp spelling included).
+        let job: Job = serde_json::from_str(CHRONO_JOB_JSON).unwrap();
+        let reserialized: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
+        let original: serde_json::Value = serde_json::from_str(CHRONO_JOB_JSON).unwrap();
+        assert_eq!(reserialized, original);
+
+        let out = serde_json::to_string(&job.status).unwrap();
+        assert_eq!(
+            out,
+            r#"{"state":"Failed","progress":40,"message":null,"error":"boom","updated_at":"2026-01-02T03:04:06.250Z"}"#
+        );
+    }
+
+    #[test]
+    fn test_missing_optional_timestamps_deserialize_as_none() {
+        // chrono-era serde treated absent `Option` fields as `None`; keep that.
+        let mut value: serde_json::Value = serde_json::from_str(CHRONO_JOB_JSON).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("scheduled_at");
+        obj.remove("started_at");
+        obj.remove("completed_at");
+        let job: Job = serde_json::from_value(value).unwrap();
+        assert!(job.scheduled_at.is_none());
+        assert!(job.started_at.is_none());
+        assert!(job.completed_at.is_none());
+    }
+
+    #[test]
+    fn test_schedule_at_normalises_to_utc() {
+        use time::macros::datetime;
+
+        let job = Job::new("default", "task", serde_json::json!({}))
+            .schedule_at(datetime!(2026-01-02 05:00:00 +02:00));
+        let at = job.scheduled_at.unwrap();
+        assert_eq!(at.offset(), UtcOffset::UTC);
+        assert_eq!(at, datetime!(2026-01-02 03:00:00 UTC));
+        let json = serde_json::to_value(&job).unwrap();
+        assert_eq!(json["scheduled_at"], "2026-01-02T03:00:00Z");
     }
 }

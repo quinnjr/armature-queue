@@ -60,18 +60,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Scheduling
 
 ```rust
-use chrono::{Duration, Utc};
+use std::time::Duration;
+use time::OffsetDateTime;
 
 // Delayed execution: run 5 minutes from now.
 queue.enqueue_in(
-    Duration::minutes(5),
+    Duration::from_secs(5 * 60),
     "reminder",
     serde_json::json!({"message": "Don't forget!"})
 ).await?;
 
 // Scheduled time: run at a specific instant.
 queue.enqueue_at(
-    Utc::now() + Duration::hours(1),
+    OffsetDateTime::now_utc() + Duration::from_secs(3600),
     "report",
     serde_json::json!({})
 ).await?;
